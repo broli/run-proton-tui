@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub fn prefix_dir(game_dir: &Path) -> PathBuf {
+pub fn default_prefix_dir(game_dir: &Path) -> PathBuf {
     game_dir.join("proton-prefix")
 }
 
@@ -16,9 +16,8 @@ pub fn ensure_prefix(prefix: &Path) -> Result<(), String> {
         .map_err(|e| format!("create prefix {}: {e}", prefix.display()))
 }
 
-/// Backs up standard Windows user save directories inside `./proton-prefix/` before wiping it.
-pub fn reset_prefix(game_dir: &Path) -> Result<Option<PathBuf>, String> {
-    let prefix = prefix_dir(game_dir);
+/// Backs up standard Windows user save directories inside `prefix` before wiping it.
+pub fn reset_prefix(game_dir: &Path, prefix: &Path) -> Result<Option<PathBuf>, String> {
     let users_dir = prefix.join("pfx/drive_c/users");
     let mut backup_root: Option<PathBuf> = None;
 
@@ -60,10 +59,10 @@ pub fn reset_prefix(game_dir: &Path) -> Result<Option<PathBuf>, String> {
     }
 
     if prefix.exists() {
-        fs::remove_dir_all(&prefix)
+        fs::remove_dir_all(prefix)
             .map_err(|e| format!("remove prefix {}: {e}", prefix.display()))?;
     }
-    ensure_prefix(&prefix)?;
+    ensure_prefix(prefix)?;
     Ok(backup_root)
 }
 
@@ -155,17 +154,17 @@ fn flush_wineserver(proton_path: &Path, prefix: &Path) {
 
 pub fn launch(
     game_dir: &Path,
+    prefix: &Path,
     exe_rel: &str,
     proton_path: &Path,
     settings: &GameSettings,
     caps: &SystemCaps,
 ) -> Result<i32, String> {
-    let prefix = prefix_dir(game_dir);
-    ensure_prefix(&prefix)?;
+    ensure_prefix(prefix)?;
 
     run_hooks(
         game_dir,
-        &prefix,
+        prefix,
         exe_rel,
         proton_path,
         &settings.pre_hooks,
@@ -221,7 +220,7 @@ pub fn launch(
         .unwrap_or_else(|| game_dir.to_path_buf());
 
     cmd.current_dir(exe_dir)
-        .env("STEAM_COMPAT_DATA_PATH", &prefix)
+        .env("STEAM_COMPAT_DATA_PATH", prefix)
         .env("STEAM_COMPAT_CLIENT_INSTALL_PATH", steam_client_path)
         .env("UMU_USE_STEAM", "0");
 
@@ -245,13 +244,13 @@ pub fn launch(
     // Always run post-hooks so shims/mounts are cleaned even if the game crashed.
     let post_result = run_hooks(
         game_dir,
-        &prefix,
+        prefix,
         exe_rel,
         proton_path,
         &settings.post_hooks,
         "post",
     );
-    flush_wineserver(proton_path, &prefix);
+    flush_wineserver(proton_path, prefix);
 
     let status = run_result.map_err(|e| format!("failed to launch proton: {e}"))?;
     post_result?;
@@ -278,7 +277,9 @@ mod tests {
         fs::create_dir_all(save_file.parent().unwrap()).unwrap();
         fs::write(&save_file, b"hero").unwrap();
 
-        let backup = reset_prefix(&dir).unwrap().expect("expected backup dir");
+        let backup = reset_prefix(&dir, &default_prefix_dir(&dir))
+            .unwrap()
+            .expect("expected backup dir");
         assert!(backup.join("steamuser/Saved Games/save.dat").is_file());
         assert!(dir.join("proton-prefix/pfx").is_dir());
         assert!(!save_file.exists());

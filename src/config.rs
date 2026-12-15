@@ -44,6 +44,7 @@ impl WindowMode {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct GameSettings {
+    pub skip_menu: bool,
     pub gamescope: bool,
     pub gamescope_width: u32,
     pub gamescope_height: u32,
@@ -58,13 +59,12 @@ pub struct GameSettings {
     pub proton_log: bool,
 }
 
-/// Stored at `<game_dir>/rpt.toml`. Prefix always lives at `<game_dir>/proton-prefix/`.
+/// Stored at `<game_dir>/rpt.toml`. Prefix defaults to `<game_dir>/proton-prefix/`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
     pub proton_path: String,
     pub last_exe: String,
-    pub skip_menu: bool,
     pub games: BTreeMap<String, GameSettings>,
 }
 
@@ -123,17 +123,17 @@ mod tests {
         let mut cfg = Config {
             proton_path: "/opt/proton/proton".into(),
             last_exe: "Game.exe".into(),
-            skip_menu: true,
             games: BTreeMap::new(),
         };
-        cfg.settings_mut("Game.exe")
-            .dll_overrides
-            .insert("steam_api64".into(), "n,b".into());
+        let g = cfg.settings_mut("Game.exe");
+        g.skip_menu = true;
+        g.dll_overrides.insert("steam_api64".into(), "n,b".into());
         cfg.save(&dir).unwrap();
 
         let loaded = Config::load(&dir).unwrap();
         assert_eq!(loaded.proton_path, "/opt/proton/proton");
-        assert!(loaded.skip_menu);
+        assert!(loaded.settings("Game.exe").skip_menu);
+        assert!(!loaded.settings("Setup.exe").skip_menu);
         assert_eq!(
             loaded.settings("Game.exe").dll_overrides.get("steam_api64").map(String::as_str),
             Some("n,b")

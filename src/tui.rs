@@ -1,5 +1,5 @@
 use crate::config::{Config, GameSettings};
-use crate::discovery::{find_hooks, SystemCaps};
+use crate::discovery::{find_exes, find_hooks, SystemCaps};
 use crate::runner;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use crossterm::execute;
@@ -49,9 +49,10 @@ struct InputPrompt {
 
 struct App<'a> {
     game_dir: &'a Path,
+    prefix: &'a Path,
     cfg: &'a mut Config,
     exe: &'a mut String,
-    exes: &'a [String],
+    exes: Vec<String>,
     caps: &'a SystemCaps,
     screen: Screen,
     cursor: usize,
@@ -69,9 +70,10 @@ const RESOLUTIONS: [(u32, u32, &str); 5] = [
 
 pub fn run(
     game_dir: &Path,
+    prefix: &Path,
     cfg: &mut Config,
     exe: &mut String,
-    exes: &[String],
+    exes: Vec<String>,
     caps: &SystemCaps,
 ) -> Result<TuiOutcome, String> {
     enable_raw_mode().map_err(|e| format!("enable raw mode: {e}"))?;
@@ -82,6 +84,7 @@ pub fn run(
 
     let mut app = App {
         game_dir,
+        prefix,
         cfg,
         exe,
         exes,
@@ -390,10 +393,18 @@ fn handle_select(app: &mut App<'_>) -> Option<TuiOutcome> {
     match app.screen {
         Screen::Main => match app.cursor {
             0 => return Some(TuiOutcome::Launch),
-            1 => app.set_screen(Screen::PickExe),
+            1 => {
+                let mut refreshed = find_exes(app.game_dir);
+                if !refreshed.contains(app.exe) {
+                    refreshed.insert(0, app.exe.clone());
+                }
+                app.exes = refreshed;
+                app.set_screen(Screen::PickExe);
+            }
             2 => app.set_screen(Screen::PickProton),
             3 => {
-                app.cfg.skip_menu = !app.cfg.skip_menu;
+                let g = app.cfg.settings_mut(app.exe);
+                g.skip_menu = !g.skip_menu;
                 app.save();
             }
             4 => app.set_screen(Screen::Basic),
@@ -502,7 +513,7 @@ fn handle_select(app: &mut App<'_>) -> Option<TuiOutcome> {
         }
         Screen::ConfirmReset => {
             if app.cursor == 0 {
-                match runner::reset_prefix(app.game_dir) {
+                match runner::reset_prefix(app.game_dir, app.prefix) {
                     Ok(Some(backup)) => {
                         app.status = format!("Prefix reset. Saves backed up to {}", backup.display());
                     }
@@ -531,13 +542,19 @@ fn draw(f: &mut ratatui::Frame<'_>, app: &App<'_>) {
         ])
         .split(f.area());
 
+    let prefix_label = if app.prefix == runner::default_prefix_dir(app.game_dir) {
+        "./proton-prefix".to_string()
+    } else {
+        app.prefix.display().to_string()
+    };
     let title = format!(
-        " rpt v{}  |  Folder: {}  |  Prefix: ./proton-prefix ",
+        " rpt v{}  |  Folder: {}  |  Prefix: {} ",
         env!("CARGO_PKG_VERSION"),
         app.game_dir
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| app.game_dir.display().to_string()),
+        prefix_label,
     );
     let header = Paragraph::new(title).block(Block::default().borders(Borders::ALL));
     f.render_widget(header, chunks[0]);
@@ -590,7 +607,7 @@ fn build_rows(app: &App<'_>) -> (&'static str, Vec<String>) {
                 format!("Play Game ({})", app.exe),
                 format!("Game File: {}", app.exe),
                 format!("Proton Version: {}", app.proton_label()),
-                format!("Skip Menu Next Time: {}", on_off(app.cfg.skip_menu)),
+                format!("Skip Menu Next Time (this exe): {}", on_off(g.skip_menu)),
                 "Display, GPU & CPU (Simple Tweaks) ->".into(),
                 "Under the Hood (Mods, Env, Hooks, Prefix) ->".into(),
             ],

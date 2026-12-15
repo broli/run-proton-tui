@@ -32,6 +32,10 @@ struct Cli {
     /// Back up saves and reset ./proton-prefix/ before running
     #[arg(short, long)]
     clean: bool,
+
+    /// Use a custom Wine prefix directory instead of ./proton-prefix/
+    #[arg(short, long)]
+    prefix: Option<PathBuf>,
 }
 
 fn main() {
@@ -46,9 +50,14 @@ fn run_app() -> Result<(), String> {
     let cwd = env::current_dir().map_err(|e| format!("read working directory: {e}"))?;
 
     let (game_dir, explicit_exe) = resolve_target(&cwd, cli.target.as_deref())?;
+    let prefix = match cli.prefix {
+        Some(p) if p.is_absolute() => p,
+        Some(p) => cwd.join(p),
+        None => runner::default_prefix_dir(&game_dir),
+    };
 
     if cli.clean {
-        match runner::reset_prefix(&game_dir)? {
+        match runner::reset_prefix(&game_dir, &prefix)? {
             Some(backup) => println!("[rpt] prefix reset; saves backed up to {}", backup.display()),
             None => println!("[rpt] prefix reset cleanly"),
         }
@@ -77,9 +86,9 @@ fn run_app() -> Result<(), String> {
         })
         .unwrap_or_else(|| exes[0].clone());
 
-    let skip_tui = cli.run || (cfg.skip_menu && !cli.menu);
+    let skip_tui = cli.run || (cfg.settings(&exe).skip_menu && !cli.menu);
     if !skip_tui {
-        match tui::run(&game_dir, &mut cfg, &mut exe, &exes, &caps)? {
+        match tui::run(&game_dir, &prefix, &mut cfg, &mut exe, exes, &caps)? {
             TuiOutcome::Launch => {}
             TuiOutcome::Quit => return Ok(()),
         }
@@ -90,7 +99,7 @@ fn run_app() -> Result<(), String> {
     cfg.save(&game_dir)?;
 
     let settings = cfg.settings(&exe);
-    let code = runner::launch(&game_dir, &exe, &proton_path, &settings, &caps)?;
+    let code = runner::launch(&game_dir, &prefix, &exe, &proton_path, &settings, &caps)?;
     if code != 0 {
         process::exit(code);
     }
