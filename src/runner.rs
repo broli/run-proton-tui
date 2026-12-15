@@ -53,7 +53,8 @@ pub fn reset_prefix(game_dir: &Path, prefix: &Path) -> Result<Option<PathBuf>, S
                     let src = u_path.join(rel);
                     if src.is_dir() {
                         let dst = candidate_backup.join(user.file_name()).join(rel);
-                        copied += copy_dir_all(&src, &dst).unwrap_or(0);
+                        copied += copy_dir_all(&src, &dst)
+                            .map_err(|e| format!("backup {} failed: {e}", src.display()))?;
                     }
                 }
             }
@@ -242,8 +243,11 @@ pub fn launch(
         );
     }
     if settings.proton_log {
+        let log_dir = game_dir.join(".logs");
+        fs::create_dir_all(&log_dir)
+            .map_err(|e| format!("create log dir {}: {e}", log_dir.display()))?;
         cmd.env("PROTON_LOG", "1")
-            .env("PROTON_LOG_DIR", game_dir.join(".logs"));
+            .env("PROTON_LOG_DIR", log_dir);
     }
     for (k, v) in &settings.env {
         cmd.env(k, v);
@@ -252,15 +256,18 @@ pub fn launch(
     println!("[rpt] launching {} with {}", exe_rel, proton_path.display());
 
     INTERRUPTED.store(false, Ordering::Relaxed);
-    unsafe {
-        libc::signal(libc::SIGINT, handle_sig as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGTERM, handle_sig as *const () as libc::sighandler_t);
-    }
+    let (prev_int, prev_term) = unsafe {
+        (
+            libc::signal(libc::SIGINT, handle_sig as *const () as libc::sighandler_t),
+            libc::signal(libc::SIGTERM, handle_sig as *const () as libc::sighandler_t),
+        )
+    };
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to launch proton: {e}"))?;
 
+    // Poll with try_wait because glibc signal() sets SA_RESTART, which would keep wait() blocked.
     let mut was_interrupted = false;
     let exit_code = loop {
         if INTERRUPTED.load(Ordering::Relaxed) {
@@ -273,9 +280,20 @@ pub fn launch(
         match child.try_wait() {
             Ok(Some(status)) => break status.code().unwrap_or(1),
             Ok(None) => thread::sleep(Duration::from_millis(100)),
-            Err(e) => return Err(format!("wait failed: {e}")),
+            Err(e) => {
+                unsafe {
+                    libc::signal(libc::SIGINT, prev_int);
+                    libc::signal(libc::SIGTERM, prev_term);
+                }
+                return Err(format!("wait failed: {e}"));
+            }
         }
     };
+
+    unsafe {
+        libc::signal(libc::SIGINT, prev_int);
+        libc::signal(libc::SIGTERM, prev_term);
+    }
 
     if was_interrupted {
         run_wineserver(proton_path, prefix, "-k");

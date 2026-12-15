@@ -141,8 +141,8 @@ fn resolve_target(cwd: &Path, target: Option<&Path>) -> Result<(PathBuf, Option<
 
     // Relative target inside cwd keeps cwd as the game root (supports `rpt bin/Game.exe`).
     if !t.is_absolute() {
-        if let Ok(rel) = joined.strip_prefix(cwd) {
-            if !rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        if let (Ok(canon_cwd), Ok(canon_exe)) = (std::fs::canonicalize(cwd), std::fs::canonicalize(&joined)) {
+            if let Ok(rel) = canon_exe.strip_prefix(&canon_cwd) {
                 return Ok((cwd.to_path_buf(), Some(rel.to_string_lossy().into_owned())));
             }
         }

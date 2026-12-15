@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -34,7 +35,9 @@ pub fn has_command(name: &str) -> bool {
     };
     env::split_paths(&paths).any(|dir| {
         let candidate = dir.join(name);
-        candidate.is_file()
+        candidate
+            .metadata()
+            .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
     })
 }
 
@@ -138,44 +141,57 @@ pub fn find_protons() -> Vec<ProtonRunner> {
 
 /// Returns a `taskset` CPU list (e.g. `"0-11"`) if the CPU has asymmetric cores, else `None`.
 pub fn detect_p_cores() -> Option<String> {
-    let cpu_root = Path::new("/sys/devices/system/cpu");
-    let entries = fs::read_dir(cpu_root).ok()?;
+    let entries = fs::read_dir("/sys/devices/system/cpu").ok()?;
 
-    let mut typed: Vec<(u32, u32)> = Vec::new();
+    let mut intel_cores: Vec<(u32, bool)> = Vec::new();
+    let mut capacities: Vec<(u32, u32)> = Vec::new();
+
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        let Some(id_str) = name_str.strip_prefix("cpu") else {
+        let Some(id_str) = name.to_string_lossy().strip_prefix("cpu").map(str::to_string) else {
             continue;
         };
         let Ok(cpu_id) = id_str.parse::<u32>() else {
             continue;
         };
 
-        // Prefer Intel/x86 core_type ("Core" vs "Atom") via capacity fallback.
-        let cap_path = entry.path().join("cpu_capacity");
-        if let Ok(raw) = fs::read_to_string(cap_path) {
+        let cpu_dir = entry.path();
+        if let Ok(raw) = fs::read_to_string(cpu_dir.join("topology/core_type")) {
+            let kind = raw.trim();
+            intel_cores.push((cpu_id, kind.eq_ignore_ascii_case("Core")));
+            continue;
+        }
+        if let Ok(raw) = fs::read_to_string(cpu_dir.join("cpu_capacity")) {
             if let Ok(cap) = raw.trim().parse::<u32>() {
-                typed.push((cpu_id, cap));
+                capacities.push((cpu_id, cap));
             }
         }
     }
 
-    if typed.is_empty() {
+    let mut p_ids: Vec<u32> = if !intel_cores.is_empty() {
+        let has_p = intel_cores.iter().any(|(_, is_p)| *is_p);
+        let has_e = intel_cores.iter().any(|(_, is_p)| !*is_p);
+        if !has_p || !has_e {
+            return None;
+        }
+        intel_cores
+            .into_iter()
+            .filter_map(|(id, is_p)| is_p.then_some(id))
+            .collect()
+    } else if !capacities.is_empty() {
+        let max_cap = capacities.iter().map(|(_, c)| *c).max()?;
+        let min_cap = capacities.iter().map(|(_, c)| *c).min()?;
+        if max_cap == min_cap {
+            return None;
+        }
+        capacities
+            .into_iter()
+            .filter_map(|(id, c)| (c == max_cap).then_some(id))
+            .collect()
+    } else {
         return None;
-    }
+    };
 
-    let max_cap = typed.iter().map(|(_, c)| *c).max()?;
-    let min_cap = typed.iter().map(|(_, c)| *c).min()?;
-    if max_cap == min_cap {
-        return None;
-    }
-
-    let mut p_ids: Vec<u32> = typed
-        .into_iter()
-        .filter(|(_, c)| *c == max_cap)
-        .map(|(id, _)| id)
-        .collect();
     p_ids.sort_unstable();
     Some(format_cpu_list(&p_ids))
 }

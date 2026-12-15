@@ -53,6 +53,7 @@ struct App<'a> {
     cfg: &'a mut Config,
     exe: &'a mut String,
     exes: Vec<String>,
+    hooks: Vec<String>,
     caps: &'a SystemCaps,
     screen: Screen,
     cursor: usize,
@@ -88,6 +89,7 @@ pub fn run(
         cfg,
         exe,
         exes,
+        hooks: Vec::new(),
         caps,
         screen: Screen::Main,
         cursor: 0,
@@ -226,19 +228,13 @@ impl<'a> App<'a> {
     }
 
     fn item_count(&self) -> usize {
+        build_rows(self).1.len()
+    }
+
+    fn refresh_hooks(&mut self, post: bool) {
         let g = self.current_settings();
-        match self.screen {
-            Screen::Main => 6,
-            Screen::Basic => 5,
-            Screen::Advanced => 7,
-            Screen::PickExe => self.exes.len(),
-            Screen::PickProton => self.caps.protons.len(),
-            Screen::DllOverrides => g.dll_overrides.len(),
-            Screen::EnvVars => g.env.len(),
-            Screen::HooksPre => hook_candidates(self.game_dir, &g.pre_hooks).len(),
-            Screen::HooksPost => hook_candidates(self.game_dir, &g.post_hooks).len(),
-            Screen::ConfirmReset => 2,
-        }
+        let configured = if post { &g.post_hooks } else { &g.pre_hooks };
+        self.hooks = hook_candidates(self.game_dir, configured);
     }
 }
 
@@ -306,6 +302,7 @@ fn handle_prompt_key(app: &mut App<'_>, code: KeyCode) {
                             list.push(val.clone());
                         }
                         app.save();
+                        app.refresh_hooks(post);
                         app.status = format!("Added hook {val}");
                     }
                 }
@@ -474,8 +471,14 @@ fn handle_select(app: &mut App<'_>) -> Option<TuiOutcome> {
                     buffer: current,
                 });
             }
-            3 => app.set_screen(Screen::HooksPre),
-            4 => app.set_screen(Screen::HooksPost),
+            3 => {
+                app.refresh_hooks(false);
+                app.set_screen(Screen::HooksPre);
+            }
+            4 => {
+                app.refresh_hooks(true);
+                app.set_screen(Screen::HooksPost);
+            }
             5 => {
                 let g = app.cfg.settings_mut(app.exe);
                 g.proton_log = !g.proton_log;
@@ -501,18 +504,13 @@ fn handle_select(app: &mut App<'_>) -> Option<TuiOutcome> {
         }
         Screen::HooksPre | Screen::HooksPost => {
             let post = app.screen == Screen::HooksPost;
-            let configured = {
-                let g = app.current_settings();
-                if post { g.post_hooks } else { g.pre_hooks }
-            };
-            let all = hook_candidates(app.game_dir, &configured);
-            if let Some(script) = all.get(app.cursor) {
+            if let Some(script) = app.hooks.get(app.cursor).cloned() {
                 let g = app.cfg.settings_mut(app.exe);
                 let list = if post { &mut g.post_hooks } else { &mut g.pre_hooks };
-                if let Some(pos) = list.iter().position(|x| x == script) {
+                if let Some(pos) = list.iter().position(|x| x == &script) {
                     list.remove(pos);
                 } else {
-                    list.push(script.clone());
+                    list.push(script);
                 }
                 app.save();
             }
@@ -689,20 +687,22 @@ fn build_rows(app: &App<'_>) -> (&'static str, Vec<String>) {
             g.env.iter().map(|(k, v)| format!("{k}={v}")).collect(),
         ),
         Screen::HooksPre => {
-            let rows = hook_candidates(app.game_dir, &g.pre_hooks)
-                .into_iter()
+            let rows = app
+                .hooks
+                .iter()
                 .map(|h| {
-                    let mark = if g.pre_hooks.contains(&h) { "[x]" } else { "[ ]" };
+                    let mark = if g.pre_hooks.contains(h) { "[x]" } else { "[ ]" };
                     format!("{mark} {h}")
                 })
                 .collect();
             (" Pre-Launch Hooks ", rows)
         }
         Screen::HooksPost => {
-            let rows = hook_candidates(app.game_dir, &g.post_hooks)
-                .into_iter()
+            let rows = app
+                .hooks
+                .iter()
                 .map(|h| {
-                    let mark = if g.post_hooks.contains(&h) { "[x]" } else { "[ ]" };
+                    let mark = if g.post_hooks.contains(h) { "[x]" } else { "[ ]" };
                     format!("{mark} {h}")
                 })
                 .collect();
