@@ -11,6 +11,7 @@ use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 use ratatui::Terminal;
+use std::error::Error;
 use std::io;
 use std::path::Path;
 
@@ -57,6 +58,7 @@ struct App<'a> {
     caps: &'a SystemCaps,
     screen: Screen,
     cursor: usize,
+    row_count: usize,
     status: String,
     prompt: Option<InputPrompt>,
 }
@@ -76,12 +78,12 @@ pub fn run(
     exe: &mut String,
     exes: Vec<String>,
     caps: &SystemCaps,
-) -> Result<TuiOutcome, String> {
-    enable_raw_mode().map_err(|e| format!("enable raw mode: {e}"))?;
+) -> Result<TuiOutcome, Box<dyn Error>> {
+    enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen).map_err(|e| format!("enter alt screen: {e}"))?;
+    execute!(stdout, EnterAlternateScreen)?;
     let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend).map_err(|e| format!("init terminal: {e}"))?;
+    let mut terminal = Terminal::new(backend)?;
 
     let mut app = App {
         game_dir,
@@ -93,6 +95,7 @@ pub fn run(
         caps,
         screen: Screen::Main,
         cursor: 0,
+        row_count: 0,
         status: String::new(),
         prompt: None,
     };
@@ -108,13 +111,11 @@ pub fn run(
 fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut App<'_>,
-) -> Result<TuiOutcome, String> {
+) -> Result<TuiOutcome, Box<dyn Error>> {
     loop {
-        terminal
-            .draw(|f| draw(f, app))
-            .map_err(|e| format!("draw ui: {e}"))?;
+        terminal.draw(|f| draw(f, app))?;
 
-        let Event::Key(key) = event::read().map_err(|e| format!("read key: {e}"))? else {
+        let Event::Key(key) = event::read()? else {
             continue;
         };
         if key.kind != KeyEventKind::Press {
@@ -141,15 +142,13 @@ fn event_loop(
                 app.back();
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                let len = app.item_count();
-                if len > 0 {
-                    app.cursor = if app.cursor == 0 { len - 1 } else { app.cursor - 1 };
+                if app.row_count > 0 {
+                    app.cursor = if app.cursor == 0 { app.row_count - 1 } else { app.cursor - 1 };
                 }
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                let len = app.item_count();
-                if len > 0 {
-                    app.cursor = (app.cursor + 1) % len;
+                if app.row_count > 0 {
+                    app.cursor = (app.cursor + 1) % app.row_count;
                 }
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
@@ -174,7 +173,7 @@ fn event_loop(
 }
 
 impl<'a> App<'a> {
-    fn current_settings(&self) -> GameSettings {
+    fn current_settings(&self) -> &GameSettings {
         self.cfg.settings(self.exe)
     }
 
@@ -227,13 +226,12 @@ impl<'a> App<'a> {
         self.status = format!("Added {dll}={mode}");
     }
 
-    fn item_count(&self) -> usize {
-        build_rows(self).1.len()
-    }
-
     fn refresh_hooks(&mut self, post: bool) {
-        let g = self.current_settings();
-        let configured = if post { &g.post_hooks } else { &g.pre_hooks };
+        let configured = if post {
+            &self.current_settings().post_hooks
+        } else {
+            &self.current_settings().pre_hooks
+        };
         self.hooks = hook_candidates(self.game_dir, configured);
     }
 }
@@ -369,7 +367,7 @@ fn handle_delete(app: &mut App<'_>) {
             if let Some(k) = key {
                 app.cfg.settings_mut(app.exe).dll_overrides.remove(&k);
                 app.save();
-                app.cursor = app.cursor.min(app.item_count().saturating_sub(1));
+                app.cursor = app.cursor.min(app.row_count.saturating_sub(2));
                 app.status = format!("Removed {k}");
             }
         }
@@ -384,7 +382,7 @@ fn handle_delete(app: &mut App<'_>) {
             if let Some(k) = key {
                 app.cfg.settings_mut(app.exe).env.remove(&k);
                 app.save();
-                app.cursor = app.cursor.min(app.item_count().saturating_sub(1));
+                app.cursor = app.cursor.min(app.row_count.saturating_sub(2));
                 app.status = format!("Removed {k}");
             }
         }
@@ -536,7 +534,7 @@ fn handle_select(app: &mut App<'_>) -> Option<TuiOutcome> {
     None
 }
 
-fn draw(f: &mut ratatui::Frame<'_>, app: &App<'_>) {
+fn draw(f: &mut ratatui::Frame<'_>, app: &mut App<'_>) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -564,6 +562,10 @@ fn draw(f: &mut ratatui::Frame<'_>, app: &App<'_>) {
     f.render_widget(header, chunks[0]);
 
     let (section_title, rows) = build_rows(app);
+    app.row_count = rows.len();
+    if app.row_count > 0 && app.cursor >= app.row_count {
+        app.cursor = app.row_count - 1;
+    }
     let list_items: Vec<ListItem> = rows.into_iter().map(ListItem::new).collect();
     let list = List::new(list_items)
         .block(Block::default().title(section_title).borders(Borders::ALL))

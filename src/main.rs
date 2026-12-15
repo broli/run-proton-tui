@@ -7,6 +7,7 @@ use clap::Parser;
 use config::Config;
 use discovery::SystemCaps;
 use std::env;
+use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process;
 use tui::TuiOutcome;
@@ -45,16 +46,14 @@ fn main() {
     }
 }
 
-fn run_app() -> Result<(), String> {
+fn run_app() -> Result<(), Box<dyn Error>> {
     let cli = Cli::parse();
-    let cwd = env::current_dir().map_err(|e| format!("read working directory: {e}"))?;
+    let cwd = env::current_dir()?;
 
     let (game_dir, explicit_exe) = resolve_target(&cwd, cli.target.as_deref())?;
-    let prefix = match cli.prefix {
-        Some(p) if p.is_absolute() => p,
-        Some(p) => cwd.join(p),
-        None => runner::default_prefix_dir(&game_dir),
-    };
+    let prefix = cli
+        .prefix
+        .map_or_else(|| runner::default_prefix_dir(&game_dir), |p| cwd.join(p));
 
     if cli.clean {
         match runner::reset_prefix(&game_dir, &prefix)? {
@@ -73,7 +72,7 @@ fn run_app() -> Result<(), String> {
         }
     }
     if exes.is_empty() {
-        return Err(format!("no .exe files found in {}", game_dir.display()));
+        return Err(format!("no .exe files found in {}", game_dir.display()).into());
     }
 
     let mut exe = explicit_exe
@@ -99,44 +98,45 @@ fn run_app() -> Result<(), String> {
     cfg.save(&game_dir)?;
 
     let settings = cfg.settings(&exe);
-    let code = runner::launch(&game_dir, &prefix, &exe, &proton_path, &settings, &caps)?;
+    let code = runner::launch(&game_dir, &prefix, &exe, &proton_path, settings, &caps)?;
     if code != 0 {
         process::exit(code);
     }
     Ok(())
 }
 
-fn resolve_proton(cfg: &Config, caps: &SystemCaps) -> Result<PathBuf, String> {
+fn resolve_proton(cfg: &Config, caps: &SystemCaps) -> Result<PathBuf, Box<dyn Error>> {
     if !cfg.proton_path.is_empty() {
         let p = PathBuf::from(&cfg.proton_path);
         if p.is_file() {
             return Ok(p);
         }
-        return Err(format!("configured Proton not found: {}", p.display()));
+        return Err(format!("configured Proton not found: {}", p.display()).into());
     }
     caps.protons
         .first()
         .map(|r| r.path.clone())
-        .ok_or_else(|| "no Proton installation found (install Proton or GE-Proton in Steam)".into())
+        .ok_or_else(|| {
+            "no Proton installation found (install Proton or GE-Proton in Steam)".into()
+        })
 }
 
 /// Resolves `(game_dir, optional_relative_exe)` from `cwd` and optional CLI target.
-fn resolve_target(cwd: &Path, target: Option<&Path>) -> Result<(PathBuf, Option<String>), String> {
+fn resolve_target(
+    cwd: &Path,
+    target: Option<&Path>,
+) -> Result<(PathBuf, Option<String>), Box<dyn Error>> {
     let Some(t) = target else {
         return Ok((cwd.to_path_buf(), None));
     };
 
-    let joined = if t.is_absolute() {
-        t.to_path_buf()
-    } else {
-        cwd.join(t)
-    };
+    let joined = cwd.join(t);
 
     if joined.is_dir() {
         return Ok((joined, None));
     }
     if !joined.is_file() {
-        return Err(format!("target not found: {}", t.display()));
+        return Err(format!("target not found: {}", t.display()).into());
     }
 
     // Relative target inside cwd keeps cwd as the game root (supports `rpt bin/Game.exe`).

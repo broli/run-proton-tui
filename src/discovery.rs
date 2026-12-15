@@ -148,10 +148,8 @@ pub fn detect_p_cores() -> Option<String> {
 
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(id_str) = name.to_string_lossy().strip_prefix("cpu").map(str::to_string) else {
-            continue;
-        };
-        let Ok(cpu_id) = id_str.parse::<u32>() else {
+        let name_str = name.to_string_lossy();
+        let Some(cpu_id) = name_str.strip_prefix("cpu").and_then(|s| s.parse::<u32>().ok()) else {
             continue;
         };
 

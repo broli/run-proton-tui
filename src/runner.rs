@@ -2,6 +2,8 @@ use crate::config::GameSettings;
 use crate::discovery::SystemCaps;
 use std::collections::BTreeMap;
 use std::env;
+use std::error::Error;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,24 +17,50 @@ extern "C" fn handle_sig(_: libc::c_int) {
     INTERRUPTED.store(true, Ordering::Relaxed);
 }
 
+struct SignalGuard {
+    prev_int: libc::sighandler_t,
+    prev_term: libc::sighandler_t,
+}
+
+impl SignalGuard {
+    fn install() -> Self {
+        INTERRUPTED.store(false, Ordering::Relaxed);
+        unsafe {
+            Self {
+                prev_int: libc::signal(libc::SIGINT, handle_sig as *const () as libc::sighandler_t),
+                prev_term: libc::signal(libc::SIGTERM, handle_sig as *const () as libc::sighandler_t),
+            }
+        }
+    }
+}
+
+impl Drop for SignalGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::signal(libc::SIGINT, self.prev_int);
+            libc::signal(libc::SIGTERM, self.prev_term);
+        }
+    }
+}
+
 pub fn default_prefix_dir(game_dir: &Path) -> PathBuf {
     game_dir.join("proton-prefix")
 }
 
-pub fn ensure_prefix(prefix: &Path) -> Result<(), String> {
-    fs::create_dir_all(prefix.join("pfx"))
-        .map_err(|e| format!("create prefix {}: {e}", prefix.display()))
+pub fn ensure_prefix(prefix: &Path) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(prefix.join("pfx"))?;
+    Ok(())
 }
 
 /// Backs up standard Windows user save directories inside `prefix` before wiping it.
-pub fn reset_prefix(game_dir: &Path, prefix: &Path) -> Result<Option<PathBuf>, String> {
+pub fn reset_prefix(game_dir: &Path, prefix: &Path) -> Result<Option<PathBuf>, Box<dyn Error>> {
     let users_dir = prefix.join("pfx/drive_c/users");
     let mut backup_root: Option<PathBuf> = None;
 
     if users_dir.is_dir() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
+            .map(|d| d.as_millis())
             .unwrap_or(0);
         let candidate_backup = game_dir.join("prefix-backups").join(stamp.to_string());
         let mut copied = 0usize;
@@ -53,8 +81,7 @@ pub fn reset_prefix(game_dir: &Path, prefix: &Path) -> Result<Option<PathBuf>, S
                     let src = u_path.join(rel);
                     if src.is_dir() {
                         let dst = candidate_backup.join(user.file_name()).join(rel);
-                        copied += copy_dir_all(&src, &dst)
-                            .map_err(|e| format!("backup {} failed: {e}", src.display()))?;
+                        copied += copy_dir_all(&src, &dst)?;
                     }
                 }
             }
@@ -68,8 +95,7 @@ pub fn reset_prefix(game_dir: &Path, prefix: &Path) -> Result<Option<PathBuf>, S
     }
 
     if prefix.exists() {
-        fs::remove_dir_all(prefix)
-            .map_err(|e| format!("remove prefix {}: {e}", prefix.display()))?;
+        fs::remove_dir_all(prefix)?;
     }
     ensure_prefix(prefix)?;
     Ok(backup_root)
@@ -109,15 +135,11 @@ fn run_hooks(
     proton_path: &Path,
     scripts: &[String],
     phase: &str,
-) -> Result<(), String> {
+) -> Result<(), Box<dyn Error>> {
     for raw in scripts {
-        let script = if Path::new(raw).is_absolute() {
-            PathBuf::from(raw)
-        } else {
-            game_dir.join(raw)
-        };
+        let script = game_dir.join(raw);
         if !script.is_file() {
-            return Err(format!("{phase} hook not found: {}", script.display()));
+            return Err(format!("{phase} hook not found: {}", script.display()).into());
         }
 
         println!("[rpt] running {phase} hook: {}", script.display());
@@ -129,15 +151,10 @@ fn run_hooks(
             .env("RPT_EXE", exe_rel)
             .env("RPT_PROTON", proton_path)
             .env("RPT_PHASE", phase)
-            .status()
-            .map_err(|e| format!("run {phase} hook {}: {e}", script.display()))?;
+            .status()?;
 
         if !status.success() {
-            return Err(format!(
-                "{phase} hook {} exited with {}",
-                script.display(),
-                status
-            ));
+            return Err(format!("{phase} hook {} exited with {status}", script.display()).into());
         }
     }
     Ok(())
@@ -168,7 +185,7 @@ pub fn launch(
     proton_path: &Path,
     settings: &GameSettings,
     caps: &SystemCaps,
-) -> Result<i32, String> {
+) -> Result<i32, Box<dyn Error>> {
     ensure_prefix(prefix)?;
 
     run_hooks(
@@ -182,23 +199,23 @@ pub fn launch(
 
     let exe_abs = game_dir.join(exe_rel);
     if !exe_abs.is_file() {
-        return Err(format!("executable not found: {}", exe_abs.display()));
+        return Err(format!("executable not found: {}", exe_abs.display()).into());
     }
     let exe_dir = exe_abs.parent().unwrap_or(game_dir);
 
-    let mut inner_cmd: Vec<String> = Vec::new();
+    let mut inner_cmd: Vec<OsString> = Vec::new();
     if settings.p_cores {
         if let Some(mask) = &caps.p_cores_mask {
-            inner_cmd.extend(["taskset".into(), "-c".into(), mask.clone()]);
+            inner_cmd.extend(["taskset".into(), "-c".into(), mask.into()]);
         }
     }
     if settings.prime_run && caps.has_prime_run {
         inner_cmd.push("prime-run".into());
     }
-    inner_cmd.push(proton_path.to_string_lossy().into_owned());
+    inner_cmd.push(proton_path.as_os_str().to_os_string());
     inner_cmd.push("waitforexitandrun".into());
-    inner_cmd.push(exe_abs.to_string_lossy().into_owned());
-    inner_cmd.extend(settings.args.iter().cloned());
+    inner_cmd.push(exe_abs.as_os_str().to_os_string());
+    inner_cmd.extend(settings.args.iter().map(OsString::from));
 
     let mut cmd = if settings.gamescope && caps.has_gamescope {
         let mut c = Command::new("gamescope");
@@ -244,8 +261,7 @@ pub fn launch(
     }
     if settings.proton_log {
         let log_dir = game_dir.join(".logs");
-        fs::create_dir_all(&log_dir)
-            .map_err(|e| format!("create log dir {}: {e}", log_dir.display()))?;
+        fs::create_dir_all(&log_dir)?;
         cmd.env("PROTON_LOG", "1")
             .env("PROTON_LOG_DIR", log_dir);
     }
@@ -255,17 +271,8 @@ pub fn launch(
 
     println!("[rpt] launching {} with {}", exe_rel, proton_path.display());
 
-    INTERRUPTED.store(false, Ordering::Relaxed);
-    let (prev_int, prev_term) = unsafe {
-        (
-            libc::signal(libc::SIGINT, handle_sig as *const () as libc::sighandler_t),
-            libc::signal(libc::SIGTERM, handle_sig as *const () as libc::sighandler_t),
-        )
-    };
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to launch proton: {e}"))?;
+    let mut child = cmd.spawn()?;
+    let _sig_guard = SignalGuard::install();
 
     // Poll with try_wait because glibc signal() sets SA_RESTART, which would keep wait() blocked.
     let mut was_interrupted = false;
@@ -277,23 +284,12 @@ pub fn launch(
             let _ = child.wait();
             break 130;
         }
-        match child.try_wait() {
-            Ok(Some(status)) => break status.code().unwrap_or(1),
-            Ok(None) => thread::sleep(Duration::from_millis(100)),
-            Err(e) => {
-                unsafe {
-                    libc::signal(libc::SIGINT, prev_int);
-                    libc::signal(libc::SIGTERM, prev_term);
-                }
-                return Err(format!("wait failed: {e}"));
-            }
+        match child.try_wait()? {
+            Some(status) => break status.code().unwrap_or(1),
+            None => thread::sleep(Duration::from_millis(100)),
         }
     };
-
-    unsafe {
-        libc::signal(libc::SIGINT, prev_int);
-        libc::signal(libc::SIGTERM, prev_term);
-    }
+    drop(_sig_guard);
 
     if was_interrupted {
         run_wineserver(proton_path, prefix, "-k");

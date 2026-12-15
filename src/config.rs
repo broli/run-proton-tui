@@ -1,9 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub const CONFIG_FILE: &str = "rpt.toml";
+static DEFAULT_SETTINGS: OnceLock<GameSettings> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -73,23 +76,26 @@ impl Config {
         game_dir.join(CONFIG_FILE)
     }
 
-    pub fn load(game_dir: &Path) -> Result<Self, String> {
+    pub fn load(game_dir: &Path) -> Result<Self, Box<dyn Error>> {
         let p = Self::path(game_dir);
         if !p.exists() {
             return Ok(Self::default());
         }
-        let raw = fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
-        toml::from_str(&raw).map_err(|e| format!("parse {}: {e}", p.display()))
+        let raw = fs::read_to_string(&p)?;
+        Ok(toml::from_str(&raw)?)
     }
 
-    pub fn save(&self, game_dir: &Path) -> Result<(), String> {
+    pub fn save(&self, game_dir: &Path) -> Result<(), Box<dyn Error>> {
         let p = Self::path(game_dir);
-        let body = toml::to_string_pretty(self).map_err(|e| format!("serialize config: {e}"))?;
-        fs::write(&p, body).map_err(|e| format!("write {}: {e}", p.display()))
+        let body = toml::to_string_pretty(self)?;
+        fs::write(&p, body)?;
+        Ok(())
     }
 
-    pub fn settings(&self, exe: &str) -> GameSettings {
-        self.games.get(exe).cloned().unwrap_or_default()
+    pub fn settings(&self, exe: &str) -> &GameSettings {
+        self.games
+            .get(exe)
+            .unwrap_or_else(|| DEFAULT_SETTINGS.get_or_init(GameSettings::default))
     }
 
     pub fn settings_mut(&mut self, exe: &str) -> &mut GameSettings {
