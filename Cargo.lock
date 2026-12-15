@@ -457,6 +457,7 @@ version = "0.1.0-alpha"
 dependencies = [
  "clap",
  "crossterm",
+ "libc",
  "ratatui",
  "serde",
  "toml",

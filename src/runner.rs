@@ -5,7 +5,15 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_sig(_: libc::c_int) {
+    INTERRUPTED.store(true, Ordering::Relaxed);
+}
 
 pub fn default_prefix_dir(game_dir: &Path) -> PathBuf {
     game_dir.join("proton-prefix")
@@ -134,7 +142,7 @@ fn run_hooks(
     Ok(())
 }
 
-fn flush_wineserver(proton_path: &Path, prefix: &Path) {
+fn run_wineserver(proton_path: &Path, prefix: &Path, arg: &str) {
     let Some(proton_dir) = proton_path.parent() else {
         return;
     };
@@ -142,7 +150,7 @@ fn flush_wineserver(proton_path: &Path, prefix: &Path) {
         let ws = proton_dir.join(rel);
         if ws.is_file() {
             let _ = Command::new(ws)
-                .arg("-w")
+                .arg(arg)
                 .env("WINEPREFIX", prefix.join("pfx"))
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -222,6 +230,9 @@ pub fn launch(
     cmd.current_dir(exe_dir)
         .env("STEAM_COMPAT_DATA_PATH", prefix)
         .env("STEAM_COMPAT_CLIENT_INSTALL_PATH", steam_client_path)
+        .env("STEAM_COMPAT_APP_ID", "0")
+        .env("SteamAppId", "0")
+        .env("SteamGameId", "0")
         .env("UMU_USE_STEAM", "0");
 
     if !settings.dll_overrides.is_empty() {
@@ -239,9 +250,38 @@ pub fn launch(
     }
 
     println!("[rpt] launching {} with {}", exe_rel, proton_path.display());
-    let run_result = cmd.status();
 
-    // Always run post-hooks so shims/mounts are cleaned even if the game crashed.
+    INTERRUPTED.store(false, Ordering::Relaxed);
+    unsafe {
+        libc::signal(libc::SIGINT, handle_sig as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, handle_sig as *const () as libc::sighandler_t);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to launch proton: {e}"))?;
+
+    let mut was_interrupted = false;
+    let exit_code = loop {
+        if INTERRUPTED.load(Ordering::Relaxed) {
+            eprintln!("\n[rpt] interrupted — stopping prefix and running post-hooks...");
+            was_interrupted = true;
+            let _ = child.kill();
+            let _ = child.wait();
+            break 130;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code().unwrap_or(1),
+            Ok(None) => thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(format!("wait failed: {e}")),
+        }
+    };
+
+    if was_interrupted {
+        run_wineserver(proton_path, prefix, "-k");
+    }
+
+    // Always run post-hooks so shims/mounts are cleaned even on crash or Ctrl-C.
     let post_result = run_hooks(
         game_dir,
         prefix,
@@ -250,11 +290,10 @@ pub fn launch(
         &settings.post_hooks,
         "post",
     );
-    flush_wineserver(proton_path, prefix);
+    run_wineserver(proton_path, prefix, "-w");
 
-    let status = run_result.map_err(|e| format!("failed to launch proton: {e}"))?;
     post_result?;
-    Ok(status.code().unwrap_or(1))
+    Ok(exit_code)
 }
 
 #[cfg(test)]

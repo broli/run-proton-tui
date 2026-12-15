@@ -1,7 +1,7 @@
 use crate::config::{Config, GameSettings};
 use crate::discovery::{find_exes, find_hooks, SystemCaps};
 use crate::runner;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -117,6 +117,12 @@ fn event_loop(
         };
         if key.kind != KeyEventKind::Press {
             continue;
+        }
+
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('d'))
+        {
+            return Ok(TuiOutcome::Quit);
         }
 
         if app.prompt.is_some() {
