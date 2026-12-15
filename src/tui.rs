@@ -355,39 +355,24 @@ fn handle_add(app: &mut App<'_>) {
 }
 
 fn handle_delete(app: &mut App<'_>) {
-    match app.screen {
-        Screen::DllOverrides => {
-            let key = app
-                .cfg
-                .settings(app.exe)
-                .dll_overrides
-                .keys()
-                .nth(app.cursor)
-                .cloned();
-            if let Some(k) = key {
-                app.cfg.settings_mut(app.exe).dll_overrides.remove(&k);
-                app.save();
-                app.cursor = app.cursor.min(app.row_count.saturating_sub(2));
-                app.status = format!("Removed {k}");
-            }
-        }
-        Screen::EnvVars => {
-            let key = app
-                .cfg
-                .settings(app.exe)
-                .env
-                .keys()
-                .nth(app.cursor)
-                .cloned();
-            if let Some(k) = key {
-                app.cfg.settings_mut(app.exe).env.remove(&k);
-                app.save();
-                app.cursor = app.cursor.min(app.row_count.saturating_sub(2));
-                app.status = format!("Removed {k}");
-            }
-        }
-        _ => {}
-    }
+    let is_dll = match app.screen {
+        Screen::DllOverrides => true,
+        Screen::EnvVars => false,
+        _ => return,
+    };
+    let map_ref = if is_dll {
+        &app.cfg.settings(app.exe).dll_overrides
+    } else {
+        &app.cfg.settings(app.exe).env
+    };
+    let Some(key) = map_ref.keys().nth(app.cursor).cloned() else {
+        return;
+    };
+    let g = app.cfg.settings_mut(app.exe);
+    let map = if is_dll { &mut g.dll_overrides } else { &mut g.env };
+    map.remove(&key);
+    app.save();
+    app.status = format!("Removed {key}");
 }
 
 fn handle_select(app: &mut App<'_>) -> Option<TuiOutcome> {
