@@ -195,28 +195,25 @@ pub fn detect_p_cores() -> Option<String> {
 }
 
 fn format_cpu_list(ids: &[u32]) -> String {
+    let Some((&first, rest)) = ids.split_first() else {
+        return String::new();
+    };
     let mut ranges = Vec::new();
-    let mut start = ids[0];
-    let mut prev = ids[0];
+    let push_range = |out: &mut Vec<String>, s: u32, p: u32| {
+        out.push(if s == p { s.to_string() } else { format!("{s}-{p}") });
+    };
 
-    for &id in &ids[1..] {
+    let (mut start, mut prev) = (first, first);
+    for &id in rest {
         if id == prev + 1 {
             prev = id;
         } else {
-            ranges.push(if start == prev {
-                start.to_string()
-            } else {
-                format!("{start}-{prev}")
-            });
+            push_range(&mut ranges, start, prev);
             start = id;
             prev = id;
         }
     }
-    ranges.push(if start == prev {
-        start.to_string()
-    } else {
-        format!("{start}-{prev}")
-    });
+    push_range(&mut ranges, start, prev);
     ranges.join(",")
 }
 
@@ -226,6 +223,7 @@ mod tests {
 
     #[test]
     fn formats_cpu_ranges() {
+        assert_eq!(format_cpu_list(&[]), "");
         assert_eq!(format_cpu_list(&[0, 1, 2, 3, 8, 9]), "0-3,8-9");
         assert_eq!(format_cpu_list(&[0, 2, 4]), "0,2,4");
     }

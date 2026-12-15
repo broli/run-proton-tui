@@ -255,7 +255,7 @@ fn handle_prompt_key(app: &mut App<'_>, code: KeyCode) {
             app.status = "Cancelled".into();
         }
         KeyCode::Enter => {
-            let val = prompt.buffer.trim().to_string();
+            let val = prompt.buffer.trim();
             match prompt.kind {
                 InputKind::Dll => {
                     if let Some((k, v)) = val.split_once('=') {
@@ -269,7 +269,7 @@ fn handle_prompt_key(app: &mut App<'_>, code: KeyCode) {
                         app.cfg
                             .settings_mut(app.exe)
                             .dll_overrides
-                            .insert(val.clone(), "n,b".into());
+                            .insert(val.into(), "n,b".into());
                         app.save();
                         app.status = format!("Set DLL override {val}=n,b");
                     }
@@ -296,8 +296,8 @@ fn handle_prompt_key(app: &mut App<'_>, code: KeyCode) {
                     if !val.is_empty() {
                         let g = app.cfg.settings_mut(app.exe);
                         let list = if post { &mut g.post_hooks } else { &mut g.pre_hooks };
-                        if !list.contains(&val) {
-                            list.push(val.clone());
+                        if !list.iter().any(|h| h == val) {
+                            list.push(val.to_owned());
                         }
                         app.save();
                         app.refresh_hooks(post);
@@ -321,37 +321,18 @@ fn handle_prompt_key(app: &mut App<'_>, code: KeyCode) {
 }
 
 fn handle_add(app: &mut App<'_>) {
-    match app.screen {
-        Screen::DllOverrides => {
-            app.prompt = Some(InputPrompt {
-                kind: InputKind::Dll,
-                label: "DLL override (e.g. steam_api64=n,b):",
-                buffer: String::new(),
-            });
-        }
-        Screen::EnvVars => {
-            app.prompt = Some(InputPrompt {
-                kind: InputKind::Env,
-                label: "Env var (KEY=VALUE):",
-                buffer: String::new(),
-            });
-        }
-        Screen::HooksPre => {
-            app.prompt = Some(InputPrompt {
-                kind: InputKind::HookPath { post: false },
-                label: "Pre-launch script path:",
-                buffer: String::new(),
-            });
-        }
-        Screen::HooksPost => {
-            app.prompt = Some(InputPrompt {
-                kind: InputKind::HookPath { post: true },
-                label: "Post-exit script path:",
-                buffer: String::new(),
-            });
-        }
-        _ => {}
-    }
+    let (kind, label) = match app.screen {
+        Screen::DllOverrides => (InputKind::Dll, "DLL override (e.g. steam_api64=n,b):"),
+        Screen::EnvVars => (InputKind::Env, "Env var (KEY=VALUE):"),
+        Screen::HooksPre => (InputKind::HookPath { post: false }, "Pre-launch script path:"),
+        Screen::HooksPost => (InputKind::HookPath { post: true }, "Post-exit script path:"),
+        _ => return,
+    };
+    app.prompt = Some(InputPrompt {
+        kind,
+        label,
+        buffer: String::new(),
+    });
 }
 
 fn handle_delete(app: &mut App<'_>) {
